@@ -15,6 +15,12 @@
 .PARAMETER FilePath
     When specified along with -OutFile, overrides the default filename and path used to save the certificate. Accepts a full or relative path including filename (e.g., C:\Certs\mycert.crt).
 
+.PARAMETER IncludeChain
+    When specified along with -OutFile, saves the TLS certificate and any intermediate CA certificates to a single file in PEM format. The self-signed root CA certificate is excluded. If -IncludeFullChain is also specified, it takes precedence and the root CA certificate is included.
+
+.PARAMETER IncludeFullChain
+    When specified along with -OutFile, saves the TLS certificate, any intermediate CA certificates, and the root CA certificate to a single file in PEM format. Takes precedence over -IncludeChain if both are specified.
+
 .EXAMPLE
     .\Get-TlsCertificate -Hostname 'www.richardhicks.com'
 
@@ -40,8 +46,18 @@
 
     Displays the TLS certificate for the website https://www.richardhicks.com/ and saves the certificate to C:\Certs\richardhicks.crt.
 
+.EXAMPLE
+    .\Get-TlsCertificate -Hostname 'www.richardhicks.com' -OutFile -IncludeChain
+
+    Displays the TLS certificate for the website https://www.richardhicks.com/ and saves the certificate and any intermediate CA certificates to a file named www.richardhicks.com-chain.pem in the current directory.
+
+.EXAMPLE
+    .\Get-TlsCertificate -Hostname 'www.richardhicks.com' -OutFile -IncludeFullChain
+
+    Displays the TLS certificate for the website https://www.richardhicks.com/ and saves the certificate, any intermediate CA certificates, and the root CA certificate to a file named www.richardhicks.com-fullchain.pem in the current directory.
+
 .DESCRIPTION
-    This PowerShell script is helpful for troubleshooting TLS issues associated with public websites or other HTTPS services like TLS VPNs. Using this script, administrators can view and optionally save the certificate returned during the TLS handshake. Administrators can confirm certificate details and perform revocation checks, if necessary.
+    This PowerShell script is helpful for troubleshooting TLS issues associated with public websites or other HTTPS services like TLS VPNs. Using this script, administrators can view and optionally save the certificate returned during the TLS handshake. Administrators can confirm certificate details and perform revocation checks, if necessary. The script also reports the TLS protocol version and cipher suite negotiated for the session. Note that the reported TLS version is the highest version mutually supported by the remote host and the local operating system, not a complete list of protocol versions the remote host supports.
 
 .INPUTS
     String[]]
@@ -65,16 +81,18 @@
     PublicKeyAlgorithm      - The public key algorithm used by the certificate.
     KeySize                 - The size of the public key in bits.
     SignatureAlgorithm      - The signature algorithm used by the certificate.
+    TlsVersion              - The TLS protocol version negotiated for the session.
+    CipherSuite             - The cipher suite negotiated for the session.
 
-    If the OutFile parameter is specified, the certificate will be saved to a file in PEM format.
+    If the OutFile parameter is specified, the certificate will be saved to a file in PEM format. When the IncludeChain or IncludeFullChain parameter is also specified, the certificate chain is saved as concatenated PEM blocks in a single file.
 
 .LINK
     https://github.com/richardhicks/tlscertificate/blob/main/Get-TlsCertificate.ps1
 
 .NOTES
-    Version:        2.5.1
+    Version:        2.7.0
     Creation Date:  August 12, 2021
-    Last Updated:   May 27, 2026
+    Last Updated:   August 1, 2026
     Author:         Richard Hicks
     Organization:   Richard M. Hicks Consulting, Inc.
     Contact:        rich@richardhicks.com
@@ -82,167 +100,174 @@
 
 #>
 
-Function Get-TlsCertificate {
+[CmdletBinding()]
 
-    [CmdletBinding()]
+Param (
 
-    Param (
+    [Parameter(Mandatory, ValueFromPipeline)]
+    [Alias('Name', 'Server')]
+    [string[]]$Hostname,
+    [int]$Port = 443,
+    [switch]$OutFile,
+    [string]$FilePath,
+    [switch]$IncludeChain,
+    [switch]$IncludeFullChain
 
-        [Parameter(Mandatory, ValueFromPipeline)]
-        [Alias('Name', 'Server')]
-        [string[]]$Hostname,
-        [int]$Port = 443,
-        [switch]$OutFile,
-        [string]$FilePath
+)
 
-    )
+Process {
 
-    Process {
+    ForEach ($Server in $Hostname) {
 
-        ForEach ($Server in $Hostname) {
+        # Test connectivity before proceeding
+        If (-not (Test-NetConnection -ComputerName $Server -Port $Port -InformationLevel Quiet)) {
 
-            # Test connectivity before proceeding
-            If (-not (Test-NetConnection -ComputerName $Server -Port $Port -InformationLevel Quiet)) {
+            Write-Warning "Unable to connect to $Server on port $Port."
+            Continue
 
-                Write-Warning "Unable to connect to $Server on port $Port."
+        }
+
+        # Initialize certificate and TLS session objects
+        $Certificate = $Null
+        $TlsVersion = $Null
+        $CipherSuite = $Null
+
+        # Create a TCP client object
+        $TcpClient = New-Object -TypeName System.Net.Sockets.TcpClient
+
+        # Connect to the remote host
+        Try {
+
+            Write-Verbose "Connecting to $Server on port $Port..."
+            Try {
+
+                $TcpClient.Connect($Server, $Port)
+
+            }
+
+            Catch {
+
+                Write-Warning "Failed to connect to $Server on port $Port."
                 Continue
 
             }
 
-            # Initialize certificate object
-            $Certificate = $Null
+            # Create a TCP stream object
+            $TcpStream = $TcpClient.GetStream()
 
-            # Create a TCP client object
-            $TcpClient = New-Object -TypeName System.Net.Sockets.TcpClient
+            # Collection to capture the certificate chain presented during the TLS handshake
+            $ChainCertificates = New-Object -TypeName 'System.Collections.Generic.List[System.Security.Cryptography.X509Certificates.X509Certificate2]'
 
-            # Connect to the remote host
+            # Create an SSL stream object with a validation callback
+            $Callback = {
+
+                Param($Source, $Cert, $Chain, [System.Net.Security.SslPolicyErrors]$Errors)
+                If ($Errors -ne [System.Net.Security.SslPolicyErrors]::None) {
+
+                    Write-Verbose "Ignoring certificate validation errors: $Errors"
+
+                }
+
+                # Capture a copy of each certificate in the chain. Copies are required because the chain object is disposed after the handshake completes.
+                ForEach ($Element in $Chain.ChainElements) {
+
+                    $ChainCertificates.Add((New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $Element.Certificate.RawData)))
+
+                }
+
+                $True
+
+            }
+
+            $SslStream = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($TcpStream, $true, $Callback)
+
+            # Retrieve the TLS certificate
             Try {
 
-                Write-Verbose "Connecting to $Server on port $Port..."
-                Try {
+                Write-Verbose 'Retrieving TLS certificate...'
+                $SslStream.AuthenticateAsClient($Server)
+                $Certificate = $SslStream.RemoteCertificate
 
-                    $TcpClient.Connect($Server, $Port)
+                # Capture negotiated TLS session details before the stream is disposed
+                $TlsVersion = $SslStream.SslProtocol
 
-                }
+                # NegotiatedCipherSuite requires .NET Core 3.0 or later (PowerShell 7). Fall back to CipherAlgorithm on Windows PowerShell 5.1.
+                If ($SslStream.PSObject.Properties['NegotiatedCipherSuite']) {
 
-                Catch {
-
-                    Write-Warning "Failed to connect to $Server on port $Port."
-                    Continue
-
-                }
-
-                # Create a TCP stream object
-                $TcpStream = $TcpClient.GetStream()
-
-                # Create an SSL stream object with a validation callback
-                $Callback = {
-
-                    Param($Source, $Cert, $Chain, [System.Net.Security.SslPolicyErrors]$Errors)
-                    If ($Errors -ne [System.Net.Security.SslPolicyErrors]::None) {
-
-                        Write-Verbose "Ignoring certificate validation errors: $Errors"
-
-                    }
-
-                    $True
+                    $CipherSuite = $SslStream.NegotiatedCipherSuite
 
                 }
 
-                $SslStream = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($TcpStream, $true, $Callback)
+                Else {
 
-                # Retrieve the TLS certificate
-                Try {
-
-                    Write-Verbose 'Retrieving TLS certificate...'
-                    $SslStream.AuthenticateAsClient($Server)
-                    $Certificate = $SslStream.RemoteCertificate
+                    $CipherSuite = $SslStream.CipherAlgorithm
 
                 }
 
-                Catch {
+            }
 
-                    Write-Warning "Unable to retrieve TLS certificate from $Server."
-                    Continue
+            Catch {
 
-                }
-
-                Finally {
-
-                    # Cleanup
-                    $SslStream.Dispose()
-
-                }
+                Write-Warning "Unable to retrieve TLS certificate from $Server."
+                Continue
 
             }
 
             Finally {
 
                 # Cleanup
-                $TcpClient.Dispose()
+                $SslStream.Dispose()
 
             }
 
-            # Output certificate properties as an object
-            If ($Certificate) {
+        }
 
-                If ($Certificate -IsNot [System.Security.Cryptography.X509Certificates.X509Certificate2]) {
+        Finally {
 
-                    Write-Verbose 'Converting certificate to X509Certificate2 object...'
-                    $Certificate = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $Certificate
+            # Cleanup
+            $TcpClient.Dispose()
 
-                }
+        }
 
-                # Determine key size based on algorithm type
-                $KeySize = $null
+        # Output certificate properties as an object
+        If ($Certificate) {
 
-                # Try to get key size directly (works for RSA)
-                If ($Certificate.PublicKey.Key -and $Certificate.PublicKey.Key.KeySize) {
+            If ($Certificate -IsNot [System.Security.Cryptography.X509Certificates.X509Certificate2]) {
 
-                    $KeySize = $Certificate.PublicKey.Key.KeySize
+                Write-Verbose 'Converting certificate to X509Certificate2 object...'
+                $Certificate = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $Certificate
 
-                }
+            }
 
-                # For EC certificates, need alternative approach
-                ElseIf ($Certificate.PublicKey.Oid.FriendlyName -eq 'ECC' -or $Certificate.PublicKey.Oid.Value -eq '1.2.840.10045.2.1') {
+            # Determine key size based on algorithm type
+            $KeySize = $null
 
-                    # Try to get from encoded parameters OID
-                    If ($Certificate.PublicKey.EncodedParameters -and $Certificate.PublicKey.EncodedParameters.Oid) {
+            # Try to get key size directly (works for RSA)
+            If ($Certificate.PublicKey.Key -and $Certificate.PublicKey.Key.KeySize) {
 
-                        $Oid = $Certificate.PublicKey.EncodedParameters.Oid
-                        Switch ($Oid.Value) {
+                $KeySize = $Certificate.PublicKey.Key.KeySize
 
-                            '1.2.840.10045.3.1.7' { $KeySize = 256 }  # secp256r1 (P-256)
-                            '1.3.132.0.34' { $KeySize = 384 }         # secp384r1 (P-384)
-                            '1.3.132.0.35' { $KeySize = 521 }         # secp521r1 (P-521)
+            }
 
-                            Default {
+            # For EC certificates, need alternative approach
+            ElseIf ($Certificate.PublicKey.Oid.FriendlyName -eq 'ECC' -or $Certificate.PublicKey.Oid.Value -eq '1.2.840.10045.2.1') {
 
-                                # Try to infer from friendly name
-                                If ($Oid.FriendlyName -match '256') { $KeySize = 256 }
-                                ElseIf ($Oid.FriendlyName -match '384') { $KeySize = 384 }
-                                ElseIf ($Oid.FriendlyName -match '521') { $KeySize = 521 }
+                # Try to get from encoded parameters OID
+                If ($Certificate.PublicKey.EncodedParameters -and $Certificate.PublicKey.EncodedParameters.Oid) {
 
-                            }
+                    $Oid = $Certificate.PublicKey.EncodedParameters.Oid
+                    Switch ($Oid.Value) {
 
-                        }
+                        '1.2.840.10045.3.1.7' { $KeySize = 256 }  # secp256r1 (P-256)
+                        '1.3.132.0.34' { $KeySize = 384 }         # secp384r1 (P-384)
+                        '1.3.132.0.35' { $KeySize = 521 }         # secp521r1 (P-521)
 
-                    }
+                        Default {
 
-                    # If still null, try to determine from the public key data length
-                    If (-not $KeySize -and $Certificate.PublicKey.EncodedKeyValue) {
-
-                        $KeyLength = $Certificate.PublicKey.EncodedKeyValue.RawData.Length
-                        # EC public keys in uncompressed format: 0x04 + X + Y coordinates
-                        Switch ($KeyLength) {
-
-                            65 { $KeySize = 256 }   # P-256: 1 + 32 + 32
-                            97 { $KeySize = 384 }   # P-384: 1 + 48 + 48
-                            133 { $KeySize = 521 }  # P-521: 1 + 66 + 66
-                            # ASN.1 encoded versions (with header bytes)
-                            { $_ -in 67, 68, 69 } { $KeySize = 256 }
-                            { $_ -in 99, 100, 101 } { $KeySize = 384 }
-                            { $_ -in 135, 136, 137 } { $KeySize = 521 }
+                            # Try to infer from friendly name
+                            If ($Oid.FriendlyName -match '256') { $KeySize = 256 }
+                            ElseIf ($Oid.FriendlyName -match '384') { $KeySize = 384 }
+                            ElseIf ($Oid.FriendlyName -match '521') { $KeySize = 521 }
 
                         }
 
@@ -250,131 +275,194 @@ Function Get-TlsCertificate {
 
                 }
 
-                # Compute SHA256 fingerprint
-                $Sha256 = [System.Security.Cryptography.SHA256]::Create()
-                $Sha256Hash = ($Sha256.ComputeHash($Certificate.RawData) | ForEach-Object { $_.ToString('X2') }) -join ''
-                $Sha256.Dispose()
+                # If still null, try to determine from the public key data length
+                If (-not $KeySize -and $Certificate.PublicKey.EncodedKeyValue) {
 
-                # Extract Subject Alternative Names (SANs) from the certificate
-                $SubjectAlternativeNames = @()
-                $SanExtension = $Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' }
+                    $KeyLength = $Certificate.PublicKey.EncodedKeyValue.RawData.Length
+                    # EC public keys in uncompressed format: 0x04 + X + Y coordinates
+                    Switch ($KeyLength) {
 
-                If ($SanExtension) {
-
-                    Write-Verbose 'Extracting Subject Alternative Names...'
-                    $SanString = $SanExtension.Format($true)
-
-                    # Parse the formatted SAN string to extract individual entries
-                    ForEach ($Line in $SanString -split "`n") {
-
-                        $Line = $Line.Trim()
-
-                        If ($Line -match '^DNS Name=(.+)$') {
-
-                            $SubjectAlternativeNames += $Matches[1].Trim()
-
-                        }
-
-                        ElseIf ($Line -match '^IP Address=(.+)$') {
-
-                            $SubjectAlternativeNames += $Matches[1].Trim()
-
-                        }
-
-                        ElseIf ($Line -match '^RFC822 Name=(.+)$') {
-
-                            $SubjectAlternativeNames += $Matches[1].Trim()
-
-                        }
-
-                        ElseIf ($Line -match '^URL=(.+)$') {
-
-                            $SubjectAlternativeNames += $Matches[1].Trim()
-
-                        }
+                        65 { $KeySize = 256 }   # P-256: 1 + 32 + 32
+                        97 { $KeySize = 384 }   # P-384: 1 + 48 + 48
+                        133 { $KeySize = 521 }  # P-521: 1 + 66 + 66
+                        # ASN.1 encoded versions (with header bytes)
+                        { $_ -in 67, 68, 69 } { $KeySize = 256 }
+                        { $_ -in 99, 100, 101 } { $KeySize = 384 }
+                        { $_ -in 135, 136, 137 } { $KeySize = 521 }
 
                     }
 
                 }
 
-                # Extract Enhanced Key Usage (EKU) from the certificate
-                $EnhancedKeyUsage = @()
-                $EkuExtension = $Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
+            }
 
-                If ($EkuExtension) {
+            # Compute SHA256 fingerprint
+            $Sha256 = [System.Security.Cryptography.SHA256]::Create()
+            $Sha256Hash = ($Sha256.ComputeHash($Certificate.RawData) | ForEach-Object { $_.ToString('X2') }) -join ''
+            $Sha256.Dispose()
 
-                    Write-Verbose 'Extracting Enhanced Key Usage...'
-                    $EkuExtensionTyped = [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$EkuExtension
+            # Extract Subject Alternative Names (SANs) from the certificate
+            $SubjectAlternativeNames = @()
+            $SanExtension = $Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' }
 
-                    ForEach ($Eku in $EkuExtensionTyped.EnhancedKeyUsages) {
+            If ($SanExtension) {
 
-                        If ($Eku.FriendlyName) {
+                Write-Verbose 'Extracting Subject Alternative Names...'
+                $SanString = $SanExtension.Format($true)
 
-                            $EnhancedKeyUsage += $Eku.FriendlyName
+                # Parse the formatted SAN string to extract individual entries
+                ForEach ($Line in $SanString -split "`n") {
+
+                    $Line = $Line.Trim()
+
+                    If ($Line -match '^DNS Name=(.+)$') {
+
+                        $SubjectAlternativeNames += $Matches[1].Trim()
+
+                    }
+
+                    ElseIf ($Line -match '^IP Address=(.+)$') {
+
+                        $SubjectAlternativeNames += $Matches[1].Trim()
+
+                    }
+
+                    ElseIf ($Line -match '^RFC822 Name=(.+)$') {
+
+                        $SubjectAlternativeNames += $Matches[1].Trim()
+
+                    }
+
+                    ElseIf ($Line -match '^URL=(.+)$') {
+
+                        $SubjectAlternativeNames += $Matches[1].Trim()
+
+                    }
+
+                }
+
+            }
+
+            # Extract Enhanced Key Usage (EKU) from the certificate
+            $EnhancedKeyUsage = @()
+            $EkuExtension = $Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
+
+            If ($EkuExtension) {
+
+                Write-Verbose 'Extracting Enhanced Key Usage...'
+                $EkuExtensionTyped = [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$EkuExtension
+
+                ForEach ($Eku in $EkuExtensionTyped.EnhancedKeyUsages) {
+
+                    If ($Eku.FriendlyName) {
+
+                        $EnhancedKeyUsage += $Eku.FriendlyName
+
+                    }
+
+                    Else {
+
+                        $EnhancedKeyUsage += $Eku.Value
+
+                    }
+
+                }
+
+            }
+
+            # Create custom object and populate with certificate properties
+            $CertObject = [PSCustomObject]@{
+
+                Subject            = $Certificate.Subject
+                Issuer             = $Certificate.Issuer
+                SerialNumber       = $Certificate.SerialNumber
+                Thumbprint         = $Certificate.Thumbprint
+                SHA256Thumbprint   = $Sha256Hash
+                Issued             = $Certificate.NotBefore
+                Expires            = $Certificate.NotAfter
+                AlternativeNames   = $SubjectAlternativeNames
+                EnhancedKeyUsage   = $EnhancedKeyUsage
+                PublicKeyAlgorithm = $Certificate.PublicKey.Oid.FriendlyName
+                KeySize            = $KeySize
+                SignatureAlgorithm = $Certificate.SignatureAlgorithm.FriendlyName
+                TlsVersion         = $TlsVersion
+                CipherSuite        = $CipherSuite
+
+            }
+
+            # Output certificate details
+            $CertObject
+
+            # Save certificate to file if OutFile is specified
+            If ($OutFile) {
+
+                # IncludeFullChain takes precedence if both chain switches are specified
+                If ($IncludeChain -and $IncludeFullChain) {
+
+                    Write-Verbose 'Both -IncludeChain and -IncludeFullChain were specified. -IncludeFullChain takes precedence.'
+
+                }
+
+                # Determine default filename based on chain switches
+                $DefaultFileName = If ($IncludeFullChain) { "$Server-fullchain.pem" } ElseIf ($IncludeChain) { "$Server-chain.pem" } Else { "$Server.crt" }
+                $CurrentOutFile = If ($FilePath) { $FilePath } Else { $DefaultFileName }
+                $ValidPath = $true
+
+                If ($FilePath) {
+
+                    $ParentDir = Split-Path -Path $FilePath -Parent
+
+                    If ($ParentDir -and -not (Test-Path -Path $ParentDir -PathType Container)) {
+
+                        Write-Warning "The directory '$ParentDir' does not exist. The certificate will not be saved."
+                        $ValidPath = $false
+
+                    }
+
+                }
+
+                If ($ValidPath) {
+
+                    # Determine which certificates to export
+                    If (($IncludeChain -or $IncludeFullChain) -and $ChainCertificates.Count -gt 0) {
+
+                        Write-Verbose "Saving certificate chain to $CurrentOutFile..."
+
+                        If ($IncludeFullChain) {
+
+                            # Include all certificates in the chain, including the root CA certificate
+                            $CertsToExport = $ChainCertificates
 
                         }
 
                         Else {
 
-                            $EnhancedKeyUsage += $Eku.Value
+                            # Exclude the self-signed root CA certificate from the chain
+                            $CertsToExport = $ChainCertificates | Where-Object { $_.Subject -ne $_.Issuer }
 
                         }
 
                     }
 
-                }
-
-                # Create custom object and populate with certificate properties
-                $CertObject = [PSCustomObject]@{
-
-                    Subject            = $Certificate.Subject
-                    Issuer             = $Certificate.Issuer
-                    SerialNumber       = $Certificate.SerialNumber
-                    Thumbprint         = $Certificate.Thumbprint
-                    SHA256Thumbprint   = $Sha256Hash
-                    Issued             = $Certificate.NotBefore
-                    Expires            = $Certificate.NotAfter
-                    AlternativeNames   = $SubjectAlternativeNames
-                    EnhancedKeyUsage   = $EnhancedKeyUsage
-                    PublicKeyAlgorithm = $Certificate.PublicKey.Oid.FriendlyName
-                    KeySize            = $KeySize
-                    SignatureAlgorithm = $Certificate.SignatureAlgorithm.FriendlyName
-
-                }
-
-                # Output certificate details
-                $CertObject
-
-                # Save certificate to file if OutFile is specified
-                If ($OutFile) {
-
-                    $CurrentOutFile = If ($FilePath) { $FilePath } Else { "$Server.crt" }
-                    $ValidPath = $true
-
-                    If ($FilePath) {
-
-                        $ParentDir = Split-Path -Path $FilePath -Parent
-
-                        If ($ParentDir -and -not (Test-Path -Path $ParentDir -PathType Container)) {
-
-                            Write-Warning "The directory '$ParentDir' does not exist. The certificate will not be saved."
-                            $ValidPath = $false
-
-                        }
-
-                    }
-
-                    If ($ValidPath) {
+                    Else {
 
                         Write-Verbose "Saving certificate to $CurrentOutFile..."
-                        $CertOut = New-Object System.Text.StringBuilder
-                        [void]($CertOut.AppendLine("-----BEGIN CERTIFICATE-----"))
-                        [void]($CertOut.AppendLine([System.Convert]::ToBase64String($Certificate.RawData, 1)))
-                        [void]($CertOut.AppendLine("-----END CERTIFICATE-----"))
-                        [void]($CertOut.ToString() | Out-File $CurrentOutFile -Encoding ascii -Force)
-                        Write-Output "Certificate saved to $((Resolve-Path $CurrentOutFile).Path)."
+                        $CertsToExport = @($Certificate)
 
                     }
+
+                    $CertOut = New-Object System.Text.StringBuilder
+
+                    ForEach ($ExportCert in $CertsToExport) {
+
+                        [void]($CertOut.AppendLine("-----BEGIN CERTIFICATE-----"))
+                        [void]($CertOut.AppendLine([System.Convert]::ToBase64String($ExportCert.RawData, 1)))
+                        [void]($CertOut.AppendLine("-----END CERTIFICATE-----"))
+
+                    }
+
+                    [void]($CertOut.ToString() | Out-File $CurrentOutFile -Encoding ascii -Force)
+                    Write-Output "Certificate saved to $((Resolve-Path $CurrentOutFile).Path)."
 
                 }
 
@@ -387,10 +475,10 @@ Function Get-TlsCertificate {
 }
 
 # SIG # Begin signature block
-# MIIk7QYJKoZIhvcNAQcCoIIk3jCCJNoCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIIk7AYJKoZIhvcNAQcCoIIk3TCCJNkCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCATW0lgtrDUC5PS
-# uVLb2gICOW3mpJzvCYcjhtfc+MWq+aCCH6YwggWNMIIEdaADAgECAhAOmxiO+dAt
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAh7WNsHlapPKoe
+# sPlq0qNrccgUZTARnN9zV/uziHzUCaCCH6YwggWNMIIEdaADAgECAhAOmxiO+dAt
 # 5+/bUOIIQBhaMA0GCSqGSIb3DQEBDAUAMGUxCzAJBgNVBAYTAlVTMRUwEwYDVQQK
 # EwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5jb20xJDAiBgNV
 # BAMTG0RpZ2lDZXJ0IEFzc3VyZWQgSUQgUm9vdCBDQTAeFw0yMjA4MDEwMDAwMDBa
@@ -522,25 +610,25 @@ Function Get-TlsCertificate {
 # nJll38F0cuJG7uEBYTptMSbhdhGQDpOXgpIUsWTjd6xpR6oaQf/DJbg3s6KCLPAl
 # Z66RzIg9sC+NJpud/v4+7RWsWCiKi9EOLLHfMR2ZyJ/+xhCx9yHbxtl5TPau1j/1
 # MIDpMPx0LckTetiSuEtQvLsNz3Qbp7wGWqbIiOWCnb5WqxL3/BAPvIXKUjPSxyZs
-# q8WhbaM2tszWkPZPubdcMIIG7TCCBNWgAwIBAgIQCoDvGEuN8QWC0cR2p5V0aDAN
+# q8WhbaM2tszWkPZPubdcMIIG7TCCBNWgAwIBAgIQCE/cM09+RU7bww+P+ZIYNTAN
 # BgkqhkiG9w0BAQsFADBpMQswCQYDVQQGEwJVUzEXMBUGA1UEChMORGlnaUNlcnQs
 # IEluYy4xQTA/BgNVBAMTOERpZ2lDZXJ0IFRydXN0ZWQgRzQgVGltZVN0YW1waW5n
-# IFJTQTQwOTYgU0hBMjU2IDIwMjUgQ0ExMB4XDTI1MDYwNDAwMDAwMFoXDTM2MDkw
-# MzIzNTk1OVowYzELMAkGA1UEBhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMu
+# IFJTQTQwOTYgU0hBMjU2IDIwMjUgQ0ExMB4XDTI2MDgwNTAwMDAwMFoXDTM3MTEw
+# NDIzNTk1OVowYzELMAkGA1UEBhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMu
 # MTswOQYDVQQDEzJEaWdpQ2VydCBTSEEyNTYgUlNBNDA5NiBUaW1lc3RhbXAgUmVz
-# cG9uZGVyIDIwMjUgMTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBANBG
-# rC0Sxp7Q6q5gVrMrV7pvUf+GcAoB38o3zBlCMGMyqJnfFNZx+wvA69HFTBdwbHwB
-# SOeLpvPnZ8ZN+vo8dE2/pPvOx/Vj8TchTySA2R4QKpVD7dvNZh6wW2R6kSu9RJt/
-# 4QhguSssp3qome7MrxVyfQO9sMx6ZAWjFDYOzDi8SOhPUWlLnh00Cll8pjrUcCV3
-# K3E0zz09ldQ//nBZZREr4h/GI6Dxb2UoyrN0ijtUDVHRXdmncOOMA3CoB/iUSROU
-# INDT98oksouTMYFOnHoRh6+86Ltc5zjPKHW5KqCvpSduSwhwUmotuQhcg9tw2YD3
-# w6ySSSu+3qU8DD+nigNJFmt6LAHvH3KSuNLoZLc1Hf2JNMVL4Q1OpbybpMe46Yce
-# NA0LfNsnqcnpJeItK/DhKbPxTTuGoX7wJNdoRORVbPR1VVnDuSeHVZlc4seAO+6d
-# 2sC26/PQPdP51ho1zBp+xUIZkpSFA8vWdoUoHLWnqWU3dCCyFG1roSrgHjSHlq8x
-# ymLnjCbSLZ49kPmk8iyyizNDIXj//cOgrY7rlRyTlaCCfw7aSUROwnu7zER6EaJ+
-# AliL7ojTdS5PWPsWeupWs7NpChUk555K096V1hE0yZIXe+giAwW00aHzrDchIc2b
-# Qhpp0IoKRR7YufAkprxMiXAJQ1XCmnCfgPf8+3mnAgMBAAGjggGVMIIBkTAMBgNV
-# HRMBAf8EAjAAMB0GA1UdDgQWBBTkO/zyMe39/dfzkXFjGVBDz2GM6DAfBgNVHSME
+# cG9uZGVyIDIwMjYgMTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBALZ7
+# pvLJ/s1K+NSbTGWz/TjGMPh8CQ6RucZCLv5anHzWJjF/NWJrFIhy24fcpKXlgRik
+# y4WAawDfU3YP0BMxt9l3Dm5oCG5Z69AqEN1kgHg2epx+l+lZBcmJCcN0ASURML5u
+# FIS80sZsDwO3BSkUxDjLJhBI+qiZP3aixAC/qEGLjsBNlLol9VZ7pfGEXiMlneJI
+# C5/YKuizVzNFKZZEeoy/0B8Zm+nzKBgSWG52lCO1w+nCg6XpCtklTJXeIg283hw7
+# TmmsZXR+SMbjbrEOvZ3fP2VxIgeR28Y90ZStd3F9VuA5RVynb/whITPAo9b75Zr4
+# Ta6Mj3URm26QZYMn/FnbuTegcoRcFEZ9FOqM5T6MTdtr/n74lIT/ug0eeOzmZ6QT
+# Fg33otX+bFRsIolvykE1jive4PuESaT8zzVeFWDAMDtozNgLctkGD1ZjkEyZtJrL
+# l5ya0m5doH/ScpaZCZVl6pNUOCybMc/kxC6EAmSJY24L0yYKD1Nkddsnb/ItVKi/
+# 2nXpQNMu1PT5prW83vV8d67WowuUs0HdY4H8AMLGvdL/WHEj3ZnqMqAQQP9u3Ai9
+# t+5eQ02GDwy0ODjdzi0xlp70W+ow63/0++YDEX1M0iwgUHwbrJvfpklkZQvw3+kv
+# 3vUPItdwroczk9icflf55W1zOEKAcJVAIXpcMCU9AgMBAAGjggGVMIIBkTAMBgNV
+# HRMBAf8EAjAAMB0GA1UdDgQWBBQUyWOKMC7USvtulPPm40B+9ezN4jAfBgNVHSME
 # GDAWgBTvb1NK6eQGfHrK4pBW9i/USezLTjAOBgNVHQ8BAf8EBAMCB4AwFgYDVR0l
 # AQH/BAwwCgYIKwYBBQUHAwgwgZUGCCsGAQUFBwEBBIGIMIGFMCQGCCsGAQUFBzAB
 # hhhodHRwOi8vb2NzcC5kaWdpY2VydC5jb20wXQYIKwYBBQUHMAKGUWh0dHA6Ly9j
@@ -548,41 +636,40 @@ Function Get-TlsCertificate {
 # Z1JTQTQwOTZTSEEyNTYyMDI1Q0ExLmNydDBfBgNVHR8EWDBWMFSgUqBQhk5odHRw
 # Oi8vY3JsMy5kaWdpY2VydC5jb20vRGlnaUNlcnRUcnVzdGVkRzRUaW1lU3RhbXBp
 # bmdSU0E0MDk2U0hBMjU2MjAyNUNBMS5jcmwwIAYDVR0gBBkwFzAIBgZngQwBBAIw
-# CwYJYIZIAYb9bAcBMA0GCSqGSIb3DQEBCwUAA4ICAQBlKq3xHCcEua5gQezRCESe
-# Y0ByIfjk9iJP2zWLpQq1b4URGnwWBdEZD9gBq9fNaNmFj6Eh8/YmRDfxT7C0k8FU
-# FqNh+tshgb4O6Lgjg8K8elC4+oWCqnU/ML9lFfim8/9yJmZSe2F8AQ/UdKFOtj7Y
-# MTmqPO9mzskgiC3QYIUP2S3HQvHG1FDu+WUqW4daIqToXFE/JQ/EABgfZXLWU0zi
-# TN6R3ygQBHMUBaB5bdrPbF6MRYs03h4obEMnxYOX8VBRKe1uNnzQVTeLni2nHkX/
-# QqvXnNb+YkDFkxUGtMTaiLR9wjxUxu2hECZpqyU1d0IbX6Wq8/gVutDojBIFeRlq
-# AcuEVT0cKsb+zJNEsuEB7O7/cuvTQasnM9AWcIQfVjnzrvwiCZ85EE8LUkqRhoS3
-# Y50OHgaY7T/lwd6UArb+BOVAkg2oOvol/DJgddJ35XTxfUlQ+8Hggt8l2Yv7roan
-# cJIFcbojBcxlRcGG0LIhp6GvReQGgMgYxQbV1S3CrWqZzBt1R9xJgKf47CdxVRd/
-# ndUlQ05oxYy2zRWVFjF7mcr4C34Mj3ocCVccAvlKV9jEnstrniLvUxxVZE/rptb7
-# IRE2lskKPIJgbaP5t2nGj/ULLi49xTcBZU8atufk+EMF/cWuiC7POGT75qaL6vdC
-# vHlshtjdNXOCIUjsarfNZzGCBJ0wggSZAgEBMH0waTELMAkGA1UEBhMCVVMxFzAV
+# CwYJYIZIAYb9bAcBMA0GCSqGSIb3DQEBCwUAA4ICAQCNxTphHp1SCt+ZrAmAfn0o
+# QLFr0mLywSLaDXQIENoyKqxrFbJblzCVP/pkXmwXOdrOpWygLzlT12os5ipDCy35
+# RBCg2UMeApEtrfGhz45F4Wt4WGdNdIbRWt3YTYJmpR+b7lr4d7Uwn+H600u4D7Rn
+# OGf8Wj4UNgAdZkfHhHv1mx9EVh71SJelcEN/oORSjXzdjfw1iZH9d8Nh/thn6hH2
+# 3d+VsPAr6GAYyzSA02nXD1nYLI7Ijmiv+xLCiYC41DSFYL3GhTiy0PxpawPtGRya
+# BVGzq+UiTfM8pD7KVyF5aQyWP4KhVGUUTnmm/RlYJoW3TiXA/+t0YcT2oRVBm3JE
+# TjajHug2AL+v5jhtKVnd3D0rbHXEu27o+Q8p4sEWPMqKDB+qbceb6T/6WcwTwXmQ
+# 9lOCLLYcsQeSWmvKqzpAec9etE14jOQAzLKWdE3w/TCaKtLRaRT7LCkRYVnhA2D7
+# 3FLje1O5b3HR5eHs0NzU/+xX7NbEdcofy0W3Wdwd1XOqtlpg/JgwtKfZM5dqO94l
+# bUveOiJBI+xZEbGRsMNbXmMREUTgu+Oca7Y73MPWcslIx2VhkSKSXjDbD6rgg39H
+# 5Mh7QfieAIjWagkJNt68Yfim6cjEzVSiLSeZfdkr5dtFPTW6jATlWJdYeeDRGCya
+# tf8R1hSjzSvdN8yWQPT9gzGCBJwwggSYAgEBMH0waTELMAkGA1UEBhMCVVMxFzAV
 # BgNVBAoTDkRpZ2lDZXJ0LCBJbmMuMUEwPwYDVQQDEzhEaWdpQ2VydCBUcnVzdGVk
 # IEc0IENvZGUgU2lnbmluZyBSU0E0MDk2IFNIQTM4NCAyMDIxIENBMQIQDsYrSCrm
 # UJuvTRscProh/zANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3AgEMMQowCKAC
 # gAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisGAQQBgjcCAQsx
-# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDu66law/6YNMh4kAp0NyON
-# zcgbbfsQjzh8xYjqj4LJ/jALBgcqhkjOPQIBBQAESDBGAiEAjFz5ybmS8Bg8MS58
-# IKS3ZvVNaz4TfUDpj/K40bHlgRsCIQDnMAHq/JmBMK32aQKjWDAcw2pHVsRH/1oe
-# ZwQf4CU8iKGCAyYwggMiBgkqhkiG9w0BCQYxggMTMIIDDwIBATB9MGkxCzAJBgNV
-# BAYTAlVTMRcwFQYDVQQKEw5EaWdpQ2VydCwgSW5jLjFBMD8GA1UEAxM4RGlnaUNl
-# cnQgVHJ1c3RlZCBHNCBUaW1lU3RhbXBpbmcgUlNBNDA5NiBTSEEyNTYgMjAyNSBD
-# QTECEAqA7xhLjfEFgtHEdqeVdGgwDQYJYIZIAWUDBAIBBQCgaTAYBgkqhkiG9w0B
-# CQMxCwYJKoZIhvcNAQcBMBwGCSqGSIb3DQEJBTEPFw0yNjA1MjcyMzI5MTBaMC8G
-# CSqGSIb3DQEJBDEiBCAa5sIyk9ObwR0XXshz51QY7ZsFXrd0NOyUmyd5KDwuPzAN
-# BgkqhkiG9w0BAQEFAASCAgDI30oehy1xSWi4EVKjNY1QhLdelOCqk2bflF8eXy8l
-# bW+lOhqJ/Gi4kUl/ZcTZZhioQAhuVhcnEZcW7OpYZnPbwwkq25VmkznYFbsis0ly
-# YS/NsYxqtd6I9sdNN8r7WvjcqC5PJ5KUdZIxe5ISm091nk6FoJMl/5uRfGiBIxxj
-# FYvwsMJYad1YFOmxa7We1HXXMrRsczhfcudsG4f/VzZRgDjjQQTBNgbyvACYqDz0
-# ykF2cqi5Zt0WaS3SpoquHpD7Yh0saFugl+ZM1Yhr5JG95wgW3e+gTI9cUHeJfDvt
-# 0c6VKv65wdpzHevgQPBZJk34P5frsWQl0Lw12yr92Gmy4XXtoIVDt0vuvzYiBhNN
-# oC8+48mj/b9pHdXXcQ/LuYqS5FIaKdvnbadD345e0mzAYxZ9u84BFI5QmuaFNHPV
-# gKs3LRZQtcZZw6s0R+DCQUP39kwLQ91vCCtlMU7Fs+loRQ+xyoEcg8+toVEW36Lb
-# 6Rfl2LmBf0gSWf6CGm08mSRi3mNFc+79L31twVI/nVZBt8qBlSo6oLJVsxrSyLOU
-# RWLGawnxZIaOS/97rn+/3Day/M36kiS8zvrIbRJ+Lqlje/g9tYs4CzreGKhjRIjq
-# kT4xdAMJdAe85eY/9Hb6FTE5E0nC4BY592Ta2424DOuYLGBxvYIwCDDFlXcJaoRn
-# Qg==
+# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDfd/E1IzUVj0glpG1ynxzQ
+# LQmmUpQTkLhMqMwIjXMBMzALBgcqhkjOPQIBBQAERzBFAiEA+62plZTawrf+8dpZ
+# iUdhpQB5zzU8BdDT/1SqMuADyk8CID6W4Llgj0YuswevgVSy9BvRSQuBPK7i8GLT
+# pb59L9kioYIDJjCCAyIGCSqGSIb3DQEJBjGCAxMwggMPAgEBMH0waTELMAkGA1UE
+# BhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMuMUEwPwYDVQQDEzhEaWdpQ2Vy
+# dCBUcnVzdGVkIEc0IFRpbWVTdGFtcGluZyBSU0E0MDk2IFNIQTI1NiAyMDI1IENB
+# MQIQCE/cM09+RU7bww+P+ZIYNTANBglghkgBZQMEAgEFAKBpMBgGCSqGSIb3DQEJ
+# AzELBgkqhkiG9w0BBwEwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxNjAwNDcxOVowLwYJ
+# KoZIhvcNAQkEMSIEIDoTT+OqhzJQt//j40UAZ5cV1/esPQF1s/Y5QYGSZDTdMA0G
+# CSqGSIb3DQEBAQUABIICAKCRB0z2kA8h9+d77LXr8Ca8TtDnZlVFOG5KCIkb/Rvo
+# Q0GM88zAdx2Gp4aSKOYC/VF4+QJZMBX6Qm3NoE7CxYYS3Rjjs1gyzlxGhvXQmYe4
+# OF9+ld50ppMi+saab27cglEzvUjXRZKe4Ba0ulToCVpOS6M9FG9asvx1epbOyAIJ
+# 2eFLqF/Uh4hQ/fAkFw/8TgVu+x9/00g2ia3F1LDckX9KEbwoudGHi7Ozk6SgBcVN
+# gwp4J4u38e0HXBRTHc2gtTPUX/G6xQf+J9eH7ruOMoSBUuk2sRIboy5WSzv1dfZL
+# 1JdVFuQMpVUv6vf8MfdtZ+DLzv4XLOxT+FhiPPLyR0LqTZpiOpsHwb28ytddUUZp
+# P77nyRYRUgxoH3Q9avGgebNk+N9quiVLUytyfbOShYFRvsw0D2CsA+PWi4+A0Yqq
+# a8GwAlu6EeWLlIhkVrkwmahC+odxyDUGSM7fO9zE5V6D400Y8bV12k6jUh0iQAp9
+# zxWwxfIQBahE5kqtaKeSbjYnbqFmmkdHGcWMntH2mJGVIkrwATNF2emoLaXk7VMT
+# 7bmztBO0p7M/kFQQQzPwMVir7q0gBmxrYFEXWKehsjSoMhc2P/zzx9heeP36FHQd
+# z4jxvtBapJlNHLixrZzDSb5d4FPP1rtNodBrqkokRo4o/yM56BjpIxKjxj0BY85i
 # SIG # End signature block

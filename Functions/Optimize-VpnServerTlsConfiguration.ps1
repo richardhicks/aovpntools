@@ -3,21 +3,37 @@
 .SYNOPSIS
     Optimize TLS configuration for SSTP VPN connections.
 
-.PARAMETER Security
-    TLS cipher suites optimized for security. AES-256 ciphers are included.
-
-.EXAMPLE
-    Optimize-VpnTlsConfiguration
-
-    Running this command will optimize TLS configuration for performance. Cipher suites using AES-256 are not included in this configuration.
-
-.EXAMPLE
-    Optimize-VpnTlsConfiguration -Security
-
-    Running this command will optimize TLS configuration for security. Cipher suites using AES-256 are included and preferred over AES-128 ciphers.
-
 .DESCRIPTION
-    Use this script to optimize TLS configuration to improve security and performance for SSTP VPN connections. TLS cipher suites are configured and optimized and deprecated TLS protocols are disabled.
+    Use this script to optimize TLS configuration to improve security and performance for SSTP VPN connections. TLS cipher suites and elliptic curves are configured and optimized, and deprecated TLS protocols are disabled.
+
+    TLS 1.3 is enabled on Windows Server 2022 and later. TLS 1.2 remains enabled to support Windows 10 and older Windows 11 clients.
+
+    The elliptic curve list is limited to NIST P-384, and curve25519 and NIST P-256 are disabled. On Windows Server 2025 with the July 14, 2026 security update (KB5099536, build 26100.33158) or later installed, the SecP384r1_MLKEM1024 hybrid post-quantum key exchange group is enabled and preferred. If that update is not installed, the hybrid group is not enabled and a warning is displayed. Hybrid key exchange applies to TLS 1.3 only, and requires clients that also support and enable SecP384r1_MLKEM1024. TLS 1.2 connections use classical key exchange only.
+
+    Because the elliptic curve list also limits the ECDSA certificate curves accepted for TLS 1.2, no changes are made when the SSTP certificate uses an ECDSA key other than P-384.
+
+    Settings are written to the Group Policy registry path. A Group Policy Object that configures SSL cipher suite order or ECC curve order will override these settings.
+
+    Windows Server 2012 and 2012 R2 are not supported.
+
+.PARAMETER Security
+    TLS cipher suites optimized for security. AES-256 cipher suites are included and preferred over AES-128 cipher suites.
+
+.INPUTS
+    None.
+
+.OUTPUTS
+    None.
+
+.EXAMPLE
+    Optimize-VpnServerTlsConfiguration
+
+    Running this command will optimize TLS configuration for performance. AES-128 cipher suites are preferred. TLS 1.2 cipher suites using AES-256 are not included in this configuration.
+
+.EXAMPLE
+    Optimize-VpnServerTlsConfiguration -Security
+
+    Running this command will optimize TLS configuration for security. Cipher suites using AES-256 are included and preferred over AES-128 cipher suites.
 
 .LINK
     https://github.com/richardhicks/aovpntools/blob/main/Functions/Optimize-VpnServerTlsConfiguration.ps1
@@ -26,9 +42,9 @@
     https://directaccess.richardhicks.com/
 
 .NOTES
-    Version:        2.0.3
+    Version:        2.2.0
     Creation Date:  October 24, 2019
-    Last Updated:   July 7, 2026
+    Last Updated:   December 14, 2026
     Author:         Richard Hicks
     Organization:   Richard M. Hicks Consulting, Inc.
     Contact:        rich@richardhicks.com
@@ -48,49 +64,39 @@ Function Optimize-VpnServerTlsConfiguration {
 
     )
 
-    # Determine OS version
-    $OSVersion = (Get-CimInstance 'Win32_OperatingSystem').Version
+    # Determine OS build number
+    $OSVersion = [Version](Get-CimInstance 'Win32_OperatingSystem').Version
+    $Build = $OSVersion.Build
     Write-Verbose "Operating system version is $OSVersion."
 
-    # Find the Windows Server OS version
-    Switch -Regex ($OsVersion) {
+    # Windows Server 2016 (build 14393) or later is required
+    If ($Build -lt 14393) {
 
-        # Windows Server 2012/R2
-        '^6.*' {
-
-            Write-Verbose 'Detected Windows Server 2012 or 2012R2.'
-            $Ciphers = 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_P256,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256_P256,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA_P256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256_P256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA_P256';
-            $CiphersSecure = 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384_P384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_P256,TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384_P384,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256_P256,TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA_P256,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA_P256,TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384_P256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256_P256,TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA_P256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA_P256'
-
-        }
-
-        # Windows Server 2016
-        '14393|17134' {
-
-            Write-Verbose 'Detected Windows Server 2016 or SAC release.'
-            $Ciphers = 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256';
-            $CiphersSecure = 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'
-
-        }
-
-        # Windows Server 2019/2022/2025
-        '20348|18363|18362|17763|26100' {
-
-            Write-Verbose 'Detected Windows Server 2019, 2022, 2025, or SAC release.'
-            $Ciphers = 'TLS_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256';
-            $CiphersSecure = 'TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'
-
-        }
-
-        # Default
-        Default { $Unknown = $True }
+        Write-Warning 'This function requires Windows Server 2016 or later.'
+        Return
 
     }
 
-    If ($Unknown) {
+    # TLS 1.2 cipher suites (ECDHE with AES-GCM only)
+    $Tls12Ciphers = 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'
+    $Tls12CiphersSecure = 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'
 
-        Write-Warning 'Error identifying operating system version.'
-        Return
+    # Windows Server 2022 (build 20348) and later support TLS 1.3
+    $Tls13Supported = $Build -ge 20348
+
+    If ($Tls13Supported) {
+
+        Write-Verbose 'Detected Windows Server 2022 or later. TLS 1.3 is supported.'
+        $Ciphers = "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384,$Tls12Ciphers"
+        $CiphersSecure = "TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,$Tls12CiphersSecure"
+
+    }
+
+    Else {
+
+        Write-Verbose 'Detected Windows Server 2016 or 2019. TLS 1.3 is not supported.'
+        $Ciphers = $Tls12Ciphers
+        $CiphersSecure = $Tls12CiphersSecure
 
     }
 
@@ -109,98 +115,163 @@ Function Optimize-VpnServerTlsConfiguration {
 
     }
 
+    # Set ECC curve order. Curve25519 and NIST P-256 are excluded.
+    $EccCurves = @('NistP384')
+
+    # Windows Server 2025 (build 26100) with KB5099536 (UBR 33158) or later supports hybrid post-quantum key exchange for TLS 1.3
+    $HybridSupported = $False
+
+    If ($Build -ge 26100) {
+
+        $UBR = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'UBR' -ErrorAction SilentlyContinue).UBR
+        Write-Verbose "Update build revision is $UBR."
+
+        If ($Build -gt 26100 -or $UBR -ge 33158) {
+
+            Write-Verbose 'Detected Windows Server 2025 with KB5099536 or later. SecP384r1_MLKEM1024 hybrid key exchange will be enabled and preferred.'
+            $EccCurves = @('SecP384r1_MLKEM1024') + $EccCurves
+            $HybridSupported = $True
+
+        }
+
+        Else {
+
+            Write-Warning "This server is running build $Build.$UBR. SecP384r1_MLKEM1024 hybrid key exchange requires KB5099536 (build 26100.33158) or later and will not be enabled. Install the latest cumulative update and run this command again to enable it."
+
+        }
+
+    }
+
+    # In TLS 1.2 the ECC curve list also limits the curves accepted for ECDSA server certificates
+    Try {
+
+        $Certificate = (Get-RemoteAccess -ErrorAction Stop).SslCertificate
+
+        # ECC public key OID
+        If ($Certificate -and $Certificate.PublicKey.Oid.Value -eq '1.2.840.10045.2.1') {
+
+            $KeySize = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Certificate).KeySize
+            Write-Verbose "The SSTP certificate uses an ECDSA P-$KeySize key."
+
+        }
+
+    }
+
+    Catch {
+
+        Write-Warning "Unable to check the SSTP certificate key type. If the certificate uses an ECDSA key other than P-384, TLS 1.2 connections will fail after this change. $($_.Exception.Message)"
+
+    }
+
+    If ($KeySize -and $KeySize -ne 384) {
+
+        Write-Warning "The SSTP certificate uses an ECDSA P-$KeySize key, but only NIST P-384 will be enabled. TLS 1.2 connections would fail. Replace the certificate with one that uses an ECDSA P-384 or RSA key, then run this command again. No changes were made."
+        Return
+
+    }
+
+    # Protocols to configure (1 = enabled, 0 = disabled)
+    $Protocols = [Ordered]@{
+
+        'SSL 3.0' = 0
+        'TLS 1.0' = 0
+        'TLS 1.1' = 0
+
+    }
+
+    If ($Tls13Supported) {
+
+        $Protocols['TLS 1.3'] = 1
+
+    }
+
     # Use transaction for registry updates
     Write-Verbose 'Starting registry transaction...'
     Start-Transaction
 
-    # Define registry parameters
-    $Parameters = @{
+    Try {
 
-        Path           = 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002\'
-        Name           = 'Functions'
-        PropertyType   = 'String'
-        Value          = $CipherSuiteOrder
-        UseTransaction = $True
+        # Create the policy registry key if it does not exist. New-Item -Force would remove existing values on an existing key.
+        $PolicyPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002\'
 
-    }
+        If (-not (Test-Path -Path $PolicyPath -UseTransaction)) {
 
-    # Update registry settings
-    Write-Verbose 'Updating TLS cipher suite configuration...'
-    New-ItemProperty @Parameters -Force | Out-Null
+            New-Item -Path $PolicyPath -Force -UseTransaction -ErrorAction Stop | Out-Null
 
-    # Disable SSL 3.0
-    Write-Verbose 'Disabling SSL 3.0...'
+        }
 
-    # Create registry key
-    New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server\' -Force | Out-Null
+        # Update TLS cipher suite configuration
+        Write-Verbose 'Updating TLS cipher suite configuration...'
+        New-ItemProperty -Path $PolicyPath -Name 'Functions' -PropertyType 'String' -Value $CipherSuiteOrder -Force -UseTransaction -ErrorAction Stop | Out-Null
 
-    # Define registry parameters
-    $Parameters = @{
+        # Update ECC curve configuration
+        Write-Verbose "Updating ECC curve configuration ($($EccCurves -join ', '))..."
+        New-ItemProperty -Path $PolicyPath -Name 'EccCurves' -PropertyType 'MultiString' -Value $EccCurves -Force -UseTransaction -ErrorAction Stop | Out-Null
 
-        Path           = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server\'
-        Name           = 'Enabled'
-        PropertyType   = 'DWORD'
-        Value          = '0'
-        UseTransaction = $True
+        # Update protocol configuration
+        ForEach ($Protocol in $Protocols.Keys) {
 
-    }
+            $Enabled = $Protocols[$Protocol]
+            $ProtocolPath = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$Protocol\Server\"
 
-    # Update registry settings
-    New-ItemProperty @Parameters -Force | Out-Null
+            If ($Enabled) {
 
-    # Disable TLS 1.0
-    Write-Verbose 'Disabling TLS 1.0...'
+                Write-Verbose "Enabling $Protocol..."
 
-    # Create registry key
-    New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server\' -Force | Out-Null
+            }
 
-    # Define registry parameters
-    $Parameters = @{
+            Else {
 
-        Path           = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server\'
-        Name           = 'Enabled'
-        PropertyType   = 'DWORD'
-        Value          = '0'
-        UseTransaction = $True
+                Write-Verbose "Disabling $Protocol..."
 
-    }
+            }
 
-    # Update registry settings
-    New-ItemProperty @Parameters -Force | Out-Null
+            If (-not (Test-Path -Path $ProtocolPath -UseTransaction)) {
 
-    # Disable TLS 1.1
-    Write-Verbose 'Disabling TLS 1.1...'
+                New-Item -Path $ProtocolPath -Force -UseTransaction -ErrorAction Stop | Out-Null
 
-    # Create registry key
-    New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server\' -Force | Out-Null
+            }
 
-    # Define registry parameters
-    $Parameters = @{
+            New-ItemProperty -Path $ProtocolPath -Name 'Enabled' -PropertyType 'DWORD' -Value $Enabled -Force -UseTransaction -ErrorAction Stop | Out-Null
 
-        Path           = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server\'
-        Name           = 'Enabled'
-        PropertyType   = 'DWORD'
-        Value          = '0'
-        UseTransaction = $True
+            If ($Enabled) {
+
+                New-ItemProperty -Path $ProtocolPath -Name 'DisabledByDefault' -PropertyType 'DWORD' -Value 0 -Force -UseTransaction -ErrorAction Stop | Out-Null
+
+            }
+
+        }
+
+        # Complete transaction
+        Write-Verbose 'Committing registry transaction...'
+        Complete-Transaction
 
     }
 
-    # Update registry settings
-    New-ItemProperty @Parameters -Force | Out-Null
+    Catch {
 
-    # Complete transaction
-    Write-Verbose 'Committing registry transaction...'
-    Complete-Transaction
+        Write-Warning "Error updating TLS configuration. No changes were made. $($_.Exception.Message)"
+        # The transaction may already have rolled back automatically
+        Undo-Transaction -ErrorAction SilentlyContinue
+        Return
+
+    }
 
     Write-Warning 'The server must be restarted for these changes to take effect. After restart, validate TLS configuration at https://ssllabs.com/ssltest/.'
+
+    If ($HybridSupported) {
+
+        Write-Warning 'To confirm hybrid key exchange, run "openssl s_client -connect <server>:443 -tls1_3 -groups SecP384r1MLKEM1024 -brief" from a client with OpenSSL 3.5 or later and check the negotiated group.'
+
+    }
 
 }
 
 # SIG # Begin signature block
-# MIIk7AYJKoZIhvcNAQcCoIIk3TCCJNkCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIIk6wYJKoZIhvcNAQcCoIIk3DCCJNgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCWDGKs51lS+PfO
-# sIjB21AlEv6i8m2bvbxNgLEa350ofaCCH6YwggWNMIIEdaADAgECAhAOmxiO+dAt
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCcIVDoBlYF2WTn
+# uNj9uvWX29YKvmmAsk77HkbnymfDqaCCH6YwggWNMIIEdaADAgECAhAOmxiO+dAt
 # 5+/bUOIIQBhaMA0GCSqGSIb3DQEBDAUAMGUxCzAJBgNVBAYTAlVTMRUwEwYDVQQK
 # EwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5jb20xJDAiBgNV
 # BAMTG0RpZ2lDZXJ0IEFzc3VyZWQgSUQgUm9vdCBDQTAeFw0yMjA4MDEwMDAwMDBa
@@ -332,25 +403,25 @@ Function Optimize-VpnServerTlsConfiguration {
 # nJll38F0cuJG7uEBYTptMSbhdhGQDpOXgpIUsWTjd6xpR6oaQf/DJbg3s6KCLPAl
 # Z66RzIg9sC+NJpud/v4+7RWsWCiKi9EOLLHfMR2ZyJ/+xhCx9yHbxtl5TPau1j/1
 # MIDpMPx0LckTetiSuEtQvLsNz3Qbp7wGWqbIiOWCnb5WqxL3/BAPvIXKUjPSxyZs
-# q8WhbaM2tszWkPZPubdcMIIG7TCCBNWgAwIBAgIQCoDvGEuN8QWC0cR2p5V0aDAN
+# q8WhbaM2tszWkPZPubdcMIIG7TCCBNWgAwIBAgIQCE/cM09+RU7bww+P+ZIYNTAN
 # BgkqhkiG9w0BAQsFADBpMQswCQYDVQQGEwJVUzEXMBUGA1UEChMORGlnaUNlcnQs
 # IEluYy4xQTA/BgNVBAMTOERpZ2lDZXJ0IFRydXN0ZWQgRzQgVGltZVN0YW1waW5n
-# IFJTQTQwOTYgU0hBMjU2IDIwMjUgQ0ExMB4XDTI1MDYwNDAwMDAwMFoXDTM2MDkw
-# MzIzNTk1OVowYzELMAkGA1UEBhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMu
+# IFJTQTQwOTYgU0hBMjU2IDIwMjUgQ0ExMB4XDTI2MDgwNTAwMDAwMFoXDTM3MTEw
+# NDIzNTk1OVowYzELMAkGA1UEBhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMu
 # MTswOQYDVQQDEzJEaWdpQ2VydCBTSEEyNTYgUlNBNDA5NiBUaW1lc3RhbXAgUmVz
-# cG9uZGVyIDIwMjUgMTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBANBG
-# rC0Sxp7Q6q5gVrMrV7pvUf+GcAoB38o3zBlCMGMyqJnfFNZx+wvA69HFTBdwbHwB
-# SOeLpvPnZ8ZN+vo8dE2/pPvOx/Vj8TchTySA2R4QKpVD7dvNZh6wW2R6kSu9RJt/
-# 4QhguSssp3qome7MrxVyfQO9sMx6ZAWjFDYOzDi8SOhPUWlLnh00Cll8pjrUcCV3
-# K3E0zz09ldQ//nBZZREr4h/GI6Dxb2UoyrN0ijtUDVHRXdmncOOMA3CoB/iUSROU
-# INDT98oksouTMYFOnHoRh6+86Ltc5zjPKHW5KqCvpSduSwhwUmotuQhcg9tw2YD3
-# w6ySSSu+3qU8DD+nigNJFmt6LAHvH3KSuNLoZLc1Hf2JNMVL4Q1OpbybpMe46Yce
-# NA0LfNsnqcnpJeItK/DhKbPxTTuGoX7wJNdoRORVbPR1VVnDuSeHVZlc4seAO+6d
-# 2sC26/PQPdP51ho1zBp+xUIZkpSFA8vWdoUoHLWnqWU3dCCyFG1roSrgHjSHlq8x
-# ymLnjCbSLZ49kPmk8iyyizNDIXj//cOgrY7rlRyTlaCCfw7aSUROwnu7zER6EaJ+
-# AliL7ojTdS5PWPsWeupWs7NpChUk555K096V1hE0yZIXe+giAwW00aHzrDchIc2b
-# Qhpp0IoKRR7YufAkprxMiXAJQ1XCmnCfgPf8+3mnAgMBAAGjggGVMIIBkTAMBgNV
-# HRMBAf8EAjAAMB0GA1UdDgQWBBTkO/zyMe39/dfzkXFjGVBDz2GM6DAfBgNVHSME
+# cG9uZGVyIDIwMjYgMTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBALZ7
+# pvLJ/s1K+NSbTGWz/TjGMPh8CQ6RucZCLv5anHzWJjF/NWJrFIhy24fcpKXlgRik
+# y4WAawDfU3YP0BMxt9l3Dm5oCG5Z69AqEN1kgHg2epx+l+lZBcmJCcN0ASURML5u
+# FIS80sZsDwO3BSkUxDjLJhBI+qiZP3aixAC/qEGLjsBNlLol9VZ7pfGEXiMlneJI
+# C5/YKuizVzNFKZZEeoy/0B8Zm+nzKBgSWG52lCO1w+nCg6XpCtklTJXeIg283hw7
+# TmmsZXR+SMbjbrEOvZ3fP2VxIgeR28Y90ZStd3F9VuA5RVynb/whITPAo9b75Zr4
+# Ta6Mj3URm26QZYMn/FnbuTegcoRcFEZ9FOqM5T6MTdtr/n74lIT/ug0eeOzmZ6QT
+# Fg33otX+bFRsIolvykE1jive4PuESaT8zzVeFWDAMDtozNgLctkGD1ZjkEyZtJrL
+# l5ya0m5doH/ScpaZCZVl6pNUOCybMc/kxC6EAmSJY24L0yYKD1Nkddsnb/ItVKi/
+# 2nXpQNMu1PT5prW83vV8d67WowuUs0HdY4H8AMLGvdL/WHEj3ZnqMqAQQP9u3Ai9
+# t+5eQ02GDwy0ODjdzi0xlp70W+ow63/0++YDEX1M0iwgUHwbrJvfpklkZQvw3+kv
+# 3vUPItdwroczk9icflf55W1zOEKAcJVAIXpcMCU9AgMBAAGjggGVMIIBkTAMBgNV
+# HRMBAf8EAjAAMB0GA1UdDgQWBBQUyWOKMC7USvtulPPm40B+9ezN4jAfBgNVHSME
 # GDAWgBTvb1NK6eQGfHrK4pBW9i/USezLTjAOBgNVHQ8BAf8EBAMCB4AwFgYDVR0l
 # AQH/BAwwCgYIKwYBBQUHAwgwgZUGCCsGAQUFBwEBBIGIMIGFMCQGCCsGAQUFBzAB
 # hhhodHRwOi8vb2NzcC5kaWdpY2VydC5jb20wXQYIKwYBBQUHMAKGUWh0dHA6Ly9j
@@ -358,40 +429,40 @@ Function Optimize-VpnServerTlsConfiguration {
 # Z1JTQTQwOTZTSEEyNTYyMDI1Q0ExLmNydDBfBgNVHR8EWDBWMFSgUqBQhk5odHRw
 # Oi8vY3JsMy5kaWdpY2VydC5jb20vRGlnaUNlcnRUcnVzdGVkRzRUaW1lU3RhbXBp
 # bmdSU0E0MDk2U0hBMjU2MjAyNUNBMS5jcmwwIAYDVR0gBBkwFzAIBgZngQwBBAIw
-# CwYJYIZIAYb9bAcBMA0GCSqGSIb3DQEBCwUAA4ICAQBlKq3xHCcEua5gQezRCESe
-# Y0ByIfjk9iJP2zWLpQq1b4URGnwWBdEZD9gBq9fNaNmFj6Eh8/YmRDfxT7C0k8FU
-# FqNh+tshgb4O6Lgjg8K8elC4+oWCqnU/ML9lFfim8/9yJmZSe2F8AQ/UdKFOtj7Y
-# MTmqPO9mzskgiC3QYIUP2S3HQvHG1FDu+WUqW4daIqToXFE/JQ/EABgfZXLWU0zi
-# TN6R3ygQBHMUBaB5bdrPbF6MRYs03h4obEMnxYOX8VBRKe1uNnzQVTeLni2nHkX/
-# QqvXnNb+YkDFkxUGtMTaiLR9wjxUxu2hECZpqyU1d0IbX6Wq8/gVutDojBIFeRlq
-# AcuEVT0cKsb+zJNEsuEB7O7/cuvTQasnM9AWcIQfVjnzrvwiCZ85EE8LUkqRhoS3
-# Y50OHgaY7T/lwd6UArb+BOVAkg2oOvol/DJgddJ35XTxfUlQ+8Hggt8l2Yv7roan
-# cJIFcbojBcxlRcGG0LIhp6GvReQGgMgYxQbV1S3CrWqZzBt1R9xJgKf47CdxVRd/
-# ndUlQ05oxYy2zRWVFjF7mcr4C34Mj3ocCVccAvlKV9jEnstrniLvUxxVZE/rptb7
-# IRE2lskKPIJgbaP5t2nGj/ULLi49xTcBZU8atufk+EMF/cWuiC7POGT75qaL6vdC
-# vHlshtjdNXOCIUjsarfNZzGCBJwwggSYAgEBMH0waTELMAkGA1UEBhMCVVMxFzAV
+# CwYJYIZIAYb9bAcBMA0GCSqGSIb3DQEBCwUAA4ICAQCNxTphHp1SCt+ZrAmAfn0o
+# QLFr0mLywSLaDXQIENoyKqxrFbJblzCVP/pkXmwXOdrOpWygLzlT12os5ipDCy35
+# RBCg2UMeApEtrfGhz45F4Wt4WGdNdIbRWt3YTYJmpR+b7lr4d7Uwn+H600u4D7Rn
+# OGf8Wj4UNgAdZkfHhHv1mx9EVh71SJelcEN/oORSjXzdjfw1iZH9d8Nh/thn6hH2
+# 3d+VsPAr6GAYyzSA02nXD1nYLI7Ijmiv+xLCiYC41DSFYL3GhTiy0PxpawPtGRya
+# BVGzq+UiTfM8pD7KVyF5aQyWP4KhVGUUTnmm/RlYJoW3TiXA/+t0YcT2oRVBm3JE
+# TjajHug2AL+v5jhtKVnd3D0rbHXEu27o+Q8p4sEWPMqKDB+qbceb6T/6WcwTwXmQ
+# 9lOCLLYcsQeSWmvKqzpAec9etE14jOQAzLKWdE3w/TCaKtLRaRT7LCkRYVnhA2D7
+# 3FLje1O5b3HR5eHs0NzU/+xX7NbEdcofy0W3Wdwd1XOqtlpg/JgwtKfZM5dqO94l
+# bUveOiJBI+xZEbGRsMNbXmMREUTgu+Oca7Y73MPWcslIx2VhkSKSXjDbD6rgg39H
+# 5Mh7QfieAIjWagkJNt68Yfim6cjEzVSiLSeZfdkr5dtFPTW6jATlWJdYeeDRGCya
+# tf8R1hSjzSvdN8yWQPT9gzGCBJswggSXAgEBMH0waTELMAkGA1UEBhMCVVMxFzAV
 # BgNVBAoTDkRpZ2lDZXJ0LCBJbmMuMUEwPwYDVQQDEzhEaWdpQ2VydCBUcnVzdGVk
 # IEc0IENvZGUgU2lnbmluZyBSU0E0MDk2IFNIQTM4NCAyMDIxIENBMQIQDsYrSCrm
 # UJuvTRscProh/zANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3AgEMMQowCKAC
 # gAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisGAQQBgjcCAQsx
-# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBUg5/FcPt6nEC+w6AUkyOe
-# I/iC0Xv78DunjiWGVTWXeTALBgcqhkjOPQIBBQAERzBFAiEAtFE/TGHFfGqKPIVp
-# RsdKWuVSb6W60jDA234dZ5JpBlkCIDc310jUTud3vbOMKkneAkSM6CUHMCJWCGfi
-# WXmbqv6hoYIDJjCCAyIGCSqGSIb3DQEJBjGCAxMwggMPAgEBMH0waTELMAkGA1UE
-# BhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMuMUEwPwYDVQQDEzhEaWdpQ2Vy
-# dCBUcnVzdGVkIEc0IFRpbWVTdGFtcGluZyBSU0E0MDk2IFNIQTI1NiAyMDI1IENB
-# MQIQCoDvGEuN8QWC0cR2p5V0aDANBglghkgBZQMEAgEFAKBpMBgGCSqGSIb3DQEJ
-# AzELBgkqhkiG9w0BBwEwHAYJKoZIhvcNAQkFMQ8XDTI2MDcwNzE5MDA1MFowLwYJ
-# KoZIhvcNAQkEMSIEII4b8i6QPaS6TwPw3giaIeSsHOsKizh5JleR3Jdap3LMMA0G
-# CSqGSIb3DQEBAQUABIICAJ22Sigbt6AGQhu/Q9e0i8XmMxUO5tmBUH1g+VeTxyV3
-# Re5p27aAzCUFZlGuOyOu8FersQ6yStMPLk+1Hf4pP3vUXxwRoly3psNLMbbrs2U+
-# foCRT7nwUF54tYo/4MXbgeo1HNjXrixq9huxbWdDG141AzWyvmvyfLT+INIQeYt0
-# b0LOWI08M4ytPTLph3ncBPaQv6YvXyQapABq7lW771ZuYqNBavZF/bD1bYcaFERj
-# NdzBw76f+U5uSy233mV16HBmFTfhGr3O7ecBNrGM+NMrhxlqtlisIsz+eBfwCWCP
-# O8FZFuhSJwnu/njcNRdwmcz3rjGusr/xbZGYvvdXZ0wyQac7iAOBAZn4HI3Cxi2L
-# SoqZTyWKv6bi6IHdt60VeFTTfhLbslz3rVPPQ0gk1YT8tZWD1fh/G9wUx7HH5Sh+
-# IFJoVkYWp2MPo/cnNbphxM4gNbKr/J5LM30vdk3akKMJz+MA+3wzpw0DK9ldgb0J
-# J1y3jsAQaiUV++VSyWyWlhZPUlwYrBxy+Y3SHKic6eu9rARizNqa1bXi+KbTMRqW
-# JXgf1nUt/n4zmaAqJMFcrJNJMwbcd/3HQ04wpEkxGhtaYdfUBcOl510w2NvGTXFl
-# HwPLNXBOxLPHObB7OS1uW4Mpb+N9YFcNdPBV62UGe+D7H5l7F8UOQx9D/F5359Fb
+# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAGc+8e/SKHmW9QEMNtqOQO
+# jKjgJXSxof7SrJIaJ03kxjALBgcqhkjOPQIBBQAERjBEAiBo1NUaO/wzfIu+jMts
+# MUP82CvG0okZQrzytZWtFxmflgIgTMjIg2iyycNSXLjT3+lh3QcniehoazwfUdml
+# XHQzp8ShggMmMIIDIgYJKoZIhvcNAQkGMYIDEzCCAw8CAQEwfTBpMQswCQYDVQQG
+# EwJVUzEXMBUGA1UEChMORGlnaUNlcnQsIEluYy4xQTA/BgNVBAMTOERpZ2lDZXJ0
+# IFRydXN0ZWQgRzQgVGltZVN0YW1waW5nIFJTQTQwOTYgU0hBMjU2IDIwMjUgQ0Ex
+# AhAIT9wzT35FTtvDD4/5khg1MA0GCWCGSAFlAwQCAQUAoGkwGAYJKoZIhvcNAQkD
+# MQsGCSqGSIb3DQEHATAcBgkqhkiG9w0BCQUxDxcNMjYxMjE2MDA0NzQxWjAvBgkq
+# hkiG9w0BCQQxIgQgBcrkETUv/9So7ByBsqFVbnxl900gqLBYJf3I43ad304wDQYJ
+# KoZIhvcNAQEBBQAEggIAQkfChFtMy+2ZtmXpnouOIO7JtcYyhLW82EK3sK3UVOWP
+# rOoA4oFUpVYy2BxVlbKCq104s92fvSlFddywPtVxg3WjyZEZfwqy6Iv4diIEo7/U
+# HD9WNLJNUNjP+PKkcJyuUlG/j3joKCyfjYOsRy+8ViJcTniZmlVnSXfBPmL36G8a
+# 0nK51MJQByQ06KJ4mVySvWqKD/g+u/i5/0cKME+Gvy/3oL72tMMWYRZHGeKFjqXd
+# iEM3TnGaAZZJvp8rsreHN3ZimnfFfZ5MKOc8jyPsOikCK7s7JxomWmURmceEKdkX
+# xXzFM+dtTSVIBtzZcWFA6E2f5TwYGt7FQFfbAHQu1LJupdsnIOZAIqWGTgaaX3XO
+# cJBpFDRTP4YnbBPcfrcDgvvgHxvBbHVlqjm/UE4lKR/btrfe1KELcvDA/uBBFfYv
+# xmFYsi7JimZysC9f8Z+6bF7++jdZvPtBahzAWWRRF9yCtP/MVH97HpRr2fGuzyFA
+# Hkzq819SKrkE/auKHD+JychGctWDI1qVVj15qgqxf9GBY3zMpeWWO5nrBMbXv/a2
+# HjPLtK2xHMvga1QbGgO1OVs7Zj8DlvGce3gkuZiaPDOa2VNgSqO1z3UVcg/jp1mI
+# yVVdaXCqniKN52N+GXOvnA41yt6b56SizhVkjjAPlfXG+/GSDhuCBU6ignYcJ0Q=
 # SIG # End signature block
