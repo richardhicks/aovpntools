@@ -10,7 +10,7 @@
 
     The elliptic curve list is limited to NIST P-384, and curve25519 and NIST P-256 are disabled. On Windows Server 2025 with the July 14, 2026 security update (KB5099536, build 26100.33158) or later installed, the SecP384r1_MLKEM1024 hybrid post-quantum key exchange group is enabled and preferred. If that update is not installed, the hybrid group is not enabled and a warning is displayed. Hybrid key exchange applies to TLS 1.3 only, and requires clients that also support and enable SecP384r1_MLKEM1024. TLS 1.2 connections use classical key exchange only.
 
-    Because the elliptic curve list also limits the ECDSA certificate curves accepted for TLS 1.2, no changes are made when the SSTP certificate uses an ECDSA key other than P-384.
+    Because the elliptic curve list also limits the ECDSA certificate curves the server can use, for both TLS 1.2 and TLS 1.3, no changes are made when the SSTP certificate uses an ECDSA key other than P-384.
 
     Settings are written to the Group Policy registry path. A Group Policy Object that configures SSL cipher suite order or ECC curve order will override these settings.
 
@@ -42,9 +42,9 @@
     https://directaccess.richardhicks.com/
 
 .NOTES
-    Version:        2.2.0
+    Version:        2.2.1
     Creation Date:  October 24, 2019
-    Last Updated:   December 14, 2026
+    Last Updated:   December 16, 2026
     Author:         Richard Hicks
     Organization:   Richard M. Hicks Consulting, Inc.
     Contact:        rich@richardhicks.com
@@ -142,7 +142,7 @@ Function Optimize-VpnServerTlsConfiguration {
 
     }
 
-    # In TLS 1.2 the ECC curve list also limits the curves accepted for ECDSA server certificates
+    # The ECC curve list also limits the curves the server can use for ECDSA server certificates, for both TLS 1.2 and TLS 1.3
     Try {
 
         $Certificate = (Get-RemoteAccess -ErrorAction Stop).SslCertificate
@@ -159,13 +159,13 @@ Function Optimize-VpnServerTlsConfiguration {
 
     Catch {
 
-        Write-Warning "Unable to check the SSTP certificate key type. If the certificate uses an ECDSA key other than P-384, TLS 1.2 connections will fail after this change. $($_.Exception.Message)"
+        Write-Warning "Unable to check the SSTP certificate key type. If the certificate uses an ECDSA key other than P-384, SSTP connections will fail after this change. $($_.Exception.Message)"
 
     }
 
     If ($KeySize -and $KeySize -ne 384) {
 
-        Write-Warning "The SSTP certificate uses an ECDSA P-$KeySize key, but only NIST P-384 will be enabled. TLS 1.2 connections would fail. Replace the certificate with one that uses an ECDSA P-384 or RSA key, then run this command again. No changes were made."
+        Write-Warning "The SSTP certificate uses an ECDSA P-$KeySize key, but only NIST P-384 will be enabled. SSTP connections would fail. Replace the certificate with one that uses an ECDSA P-384 or RSA key, then run this command again. No changes were made."
         Return
 
     }
@@ -261,17 +261,17 @@ Function Optimize-VpnServerTlsConfiguration {
 
     If ($HybridSupported) {
 
-        Write-Warning 'To confirm hybrid key exchange, run "openssl s_client -connect <server>:443 -tls1_3 -groups SecP384r1MLKEM1024 -brief" from a client with OpenSSL 3.5 or later and check the negotiated group.'
+        Write-Warning 'To confirm hybrid key exchange, run "openssl s_client -connect <server>:443 -tls1_3 -groups SecP384r1MLKEM1024:P-384 -brief" from a client with OpenSSL 3.5 or later and confirm the negotiated group is SecP384r1MLKEM1024. Offer P-384 alongside the hybrid group, as the server resets connections that offer only the hybrid group.'
 
     }
 
 }
 
 # SIG # Begin signature block
-# MIIk6wYJKoZIhvcNAQcCoIIk3DCCJNgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIIk7AYJKoZIhvcNAQcCoIIk3TCCJNkCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCcIVDoBlYF2WTn
-# uNj9uvWX29YKvmmAsk77HkbnymfDqaCCH6YwggWNMIIEdaADAgECAhAOmxiO+dAt
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAtUDbXerSN9KQA
+# 9NNt3DBO7BDrGJtsED9pIybrkWjdqqCCH6YwggWNMIIEdaADAgECAhAOmxiO+dAt
 # 5+/bUOIIQBhaMA0GCSqGSIb3DQEBDAUAMGUxCzAJBgNVBAYTAlVTMRUwEwYDVQQK
 # EwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5jb20xJDAiBgNV
 # BAMTG0RpZ2lDZXJ0IEFzc3VyZWQgSUQgUm9vdCBDQTAeFw0yMjA4MDEwMDAwMDBa
@@ -440,29 +440,29 @@ Function Optimize-VpnServerTlsConfiguration {
 # 3FLje1O5b3HR5eHs0NzU/+xX7NbEdcofy0W3Wdwd1XOqtlpg/JgwtKfZM5dqO94l
 # bUveOiJBI+xZEbGRsMNbXmMREUTgu+Oca7Y73MPWcslIx2VhkSKSXjDbD6rgg39H
 # 5Mh7QfieAIjWagkJNt68Yfim6cjEzVSiLSeZfdkr5dtFPTW6jATlWJdYeeDRGCya
-# tf8R1hSjzSvdN8yWQPT9gzGCBJswggSXAgEBMH0waTELMAkGA1UEBhMCVVMxFzAV
+# tf8R1hSjzSvdN8yWQPT9gzGCBJwwggSYAgEBMH0waTELMAkGA1UEBhMCVVMxFzAV
 # BgNVBAoTDkRpZ2lDZXJ0LCBJbmMuMUEwPwYDVQQDEzhEaWdpQ2VydCBUcnVzdGVk
 # IEc0IENvZGUgU2lnbmluZyBSU0E0MDk2IFNIQTM4NCAyMDIxIENBMQIQDsYrSCrm
 # UJuvTRscProh/zANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3AgEMMQowCKAC
 # gAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisGAQQBgjcCAQsx
-# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAGc+8e/SKHmW9QEMNtqOQO
-# jKjgJXSxof7SrJIaJ03kxjALBgcqhkjOPQIBBQAERjBEAiBo1NUaO/wzfIu+jMts
-# MUP82CvG0okZQrzytZWtFxmflgIgTMjIg2iyycNSXLjT3+lh3QcniehoazwfUdml
-# XHQzp8ShggMmMIIDIgYJKoZIhvcNAQkGMYIDEzCCAw8CAQEwfTBpMQswCQYDVQQG
-# EwJVUzEXMBUGA1UEChMORGlnaUNlcnQsIEluYy4xQTA/BgNVBAMTOERpZ2lDZXJ0
-# IFRydXN0ZWQgRzQgVGltZVN0YW1waW5nIFJTQTQwOTYgU0hBMjU2IDIwMjUgQ0Ex
-# AhAIT9wzT35FTtvDD4/5khg1MA0GCWCGSAFlAwQCAQUAoGkwGAYJKoZIhvcNAQkD
-# MQsGCSqGSIb3DQEHATAcBgkqhkiG9w0BCQUxDxcNMjYxMjE2MDA0NzQxWjAvBgkq
-# hkiG9w0BCQQxIgQgBcrkETUv/9So7ByBsqFVbnxl900gqLBYJf3I43ad304wDQYJ
-# KoZIhvcNAQEBBQAEggIAQkfChFtMy+2ZtmXpnouOIO7JtcYyhLW82EK3sK3UVOWP
-# rOoA4oFUpVYy2BxVlbKCq104s92fvSlFddywPtVxg3WjyZEZfwqy6Iv4diIEo7/U
-# HD9WNLJNUNjP+PKkcJyuUlG/j3joKCyfjYOsRy+8ViJcTniZmlVnSXfBPmL36G8a
-# 0nK51MJQByQ06KJ4mVySvWqKD/g+u/i5/0cKME+Gvy/3oL72tMMWYRZHGeKFjqXd
-# iEM3TnGaAZZJvp8rsreHN3ZimnfFfZ5MKOc8jyPsOikCK7s7JxomWmURmceEKdkX
-# xXzFM+dtTSVIBtzZcWFA6E2f5TwYGt7FQFfbAHQu1LJupdsnIOZAIqWGTgaaX3XO
-# cJBpFDRTP4YnbBPcfrcDgvvgHxvBbHVlqjm/UE4lKR/btrfe1KELcvDA/uBBFfYv
-# xmFYsi7JimZysC9f8Z+6bF7++jdZvPtBahzAWWRRF9yCtP/MVH97HpRr2fGuzyFA
-# Hkzq819SKrkE/auKHD+JychGctWDI1qVVj15qgqxf9GBY3zMpeWWO5nrBMbXv/a2
-# HjPLtK2xHMvga1QbGgO1OVs7Zj8DlvGce3gkuZiaPDOa2VNgSqO1z3UVcg/jp1mI
-# yVVdaXCqniKN52N+GXOvnA41yt6b56SizhVkjjAPlfXG+/GSDhuCBU6ignYcJ0Q=
+# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCPWmHFK6VHztwaKhdt6o5L
+# xjKC+Rd4GsiFfIcG0Xfm8zALBgcqhkjOPQIBBQAERzBFAiEAqHtVDwikC5H6gLSQ
+# rBakIfORvyc80CXEy7uuMUWSijYCIHIjj36XFf8y+POdvO3gstJTbTwi5w1+Qb9X
+# wEvzeNXYoYIDJjCCAyIGCSqGSIb3DQEJBjGCAxMwggMPAgEBMH0waTELMAkGA1UE
+# BhMCVVMxFzAVBgNVBAoTDkRpZ2lDZXJ0LCBJbmMuMUEwPwYDVQQDEzhEaWdpQ2Vy
+# dCBUcnVzdGVkIEc0IFRpbWVTdGFtcGluZyBSU0E0MDk2IFNIQTI1NiAyMDI1IENB
+# MQIQCE/cM09+RU7bww+P+ZIYNTANBglghkgBZQMEAgEFAKBpMBgGCSqGSIb3DQEJ
+# AzELBgkqhkiG9w0BBwEwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxNjIyMDkzNlowLwYJ
+# KoZIhvcNAQkEMSIEIE8aHBNbJZfwqoildce8wIED3AKMJSelTKVSMehr4Hv5MA0G
+# CSqGSIb3DQEBAQUABIICAKSryq3fCaA+YtLzfLU22B7mxZtV3vf6zyUgq1OvlKQQ
+# lbpCZEsx4MncAmD+4RWG33dR/6F2wPsGknbZrvk3K8NPrQcSeccSBWvoX0/gC7Wl
+# J9Os7CargrOh9hqTE6jL4QNSoNutVxGT25AWzq08X2H0ObKTooVseB9zDL7Wm84o
+# 1tehgNp/0nrS6m+S7BaooOnXrwzOBtU7EfayLDiKbGMSjaYlCztBWtVpBF8sR1uR
+# ct6O9a7ZLykuHPwXEXu4BiKZzcdmRox+oyoheIMfqYqsGyFNzjW2XfpE1d4/rK2i
+# 37adtBXxembnCfo5dlgsuGvxh93iu5PLjNTjY739bPyc2bAHwQyFqFytdsM5mIng
+# gOz01X8RJcUAoSGvkORHi+XY+cWS84cE0r9JuNptBMVXmcVzwMW6M4ycB+ethX2w
+# wvqgaxZv4aTzrON73lXWpV9kUX9rNPe17NXCJPe5HteWxvvSm8dPrXj0tS6yQ5la
+# bYqPTzFwLro/9CwUJ7R+wqOW4vmHLeCs5C+4OAJbjMK6BBCEpnmeTvCYeyb7Uf8g
+# GYq4uXJFJ7jYev95WR3vjDIWqrD/HCodNi1fOsAo7A1+XBcXASz9XJtrz66PWGiu
+# 0NVMpEkF1bY+smhLVADETev2KSNA7duh9rqgg0DwpeMAyI5b6kloaddNSc1QZOsB
 # SIG # End signature block

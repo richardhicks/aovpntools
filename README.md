@@ -1,6 +1,6 @@
 # AOVPNTools
 
-[![PowerShell Gallery](https://img.shields.io/badge/PowerShell%20Gallery-AOVPNTools-blue)](https://www.powershellgallery.com/packages/AOVPNTools) [![License](https://img.shields.io/badge/License-MIT-green)](https://github.com/richardhicks/aovpntools/blob/main/LICENSE) [![Version](https://img.shields.io/badge/Version-1.10.0-brightgreen)](https://github.com/richardhicks/aovpntools)
+[![PowerShell Gallery](https://img.shields.io/badge/PowerShell%20Gallery-AOVPNTools-blue)](https://www.powershellgallery.com/packages/AOVPNTools) [![License](https://img.shields.io/badge/License-MIT-green)](https://github.com/richardhicks/aovpntools/blob/main/LICENSE) [![Version](https://img.shields.io/badge/Version-1.10.1-brightgreen)](https://github.com/richardhicks/aovpntools)
 
 PowerShell module for configuring, optimizing, and troubleshooting Windows Server Routing and Remote Access Service (RRAS) for Always On VPN.
 
